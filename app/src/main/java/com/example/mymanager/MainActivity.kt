@@ -40,6 +40,7 @@ class MainActivity : Activity() {
     private val adapter = AppAdapter()
     private val backStack = ArrayList<() -> Unit>()
     private var zip: ZipFile? = null
+    private val hexPage = 2048
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -198,21 +199,23 @@ class MainActivity : Activity() {
 
     private fun showText(entry: ZipEntry, title: String) {
         val z = zip ?: return
+        backStack.add { showEntries(title) }
+
         if (entry.size < 0 || entry.size > 300000) {
-            toast("ফাইল বড় (" + sizeText(entry.size) + "), দেখানো যাচ্ছে না")
+            showHex(entry, 0L)
             return
         }
         val bytes = try {
             z.getInputStream(entry).use { it.readBytes() }
         } catch (e: Exception) {
+            backStack.removeAt(backStack.size - 1)
             toast("পড়তে ব্যর্থ: " + e.message)
             return
         }
         if (bytes.take(2000).any { it.toInt() == 0 }) {
-            toast("এটা বাইনারি ফাইল, টেক্সট হিসেবে দেখা যায় না")
+            showHex(entry, 0L)
             return
         }
-        backStack.add { showEntries(title) }
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
@@ -234,6 +237,106 @@ class MainActivity : Activity() {
         sv.addView(tv)
 
         root.addView(head)
+        root.addView(
+            sv,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        setContentView(root)
+    }
+
+    private fun hexDump(buf: ByteArray, len: Int, base: Long): String {
+        val sb = StringBuilder()
+        var i = 0
+        while (i < len) {
+            sb.append(String.format("%08X  ", base + i))
+            val n = minOf(8, len - i)
+            for (j in 0 until 8) {
+                if (j < n) {
+                    sb.append(String.format("%02X ", buf[i + j].toInt() and 0xFF))
+                } else {
+                    sb.append("   ")
+                }
+            }
+            sb.append(' ')
+            for (j in 0 until n) {
+                val c = buf[i + j].toInt() and 0xFF
+                sb.append(if (c in 32..126) c.toChar() else '.')
+            }
+            sb.append('\n')
+            i += 8
+        }
+        return sb.toString()
+    }
+
+    private fun showHex(entry: ZipEntry, offset: Long) {
+        val z = zip ?: return
+        val buf = ByteArray(hexPage)
+        var len = 0
+        try {
+            z.getInputStream(entry).use { s ->
+                var toSkip = offset
+                while (toSkip > 0) {
+                    val k = s.skip(toSkip)
+                    if (k <= 0) break
+                    toSkip -= k
+                }
+                while (len < hexPage) {
+                    val r = s.read(buf, len, hexPage - len)
+                    if (r < 0) break
+                    len += r
+                }
+            }
+        } catch (e: Exception) {
+            toast("পড়তে ব্যর্থ: " + e.message)
+            return
+        }
+
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setPadding(24, 64, 24, 24)
+
+        val head = TextView(this)
+        head.text = entry.name + "\nHex Viewer | " + sizeText(entry.size) +
+            " | অফসেট " + offset + " - " + (offset + len)
+        head.textSize = 13f
+        head.setTypeface(null, Typeface.BOLD)
+
+        val prev = Button(this)
+        prev.text = "◀ আগের"
+        prev.setOnClickListener {
+            if (offset > 0) showHex(entry, maxOf(0L, offset - hexPage))
+        }
+        val next = Button(this)
+        next.text = "পরের ▶"
+        next.setOnClickListener {
+            if (len == hexPage) showHex(entry, offset + hexPage)
+        }
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.HORIZONTAL
+        bar.addView(
+            prev,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        bar.addView(
+            next,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        val tv = TextView(this)
+        tv.text = hexDump(buf, len, offset)
+        tv.typeface = Typeface.MONOSPACE
+        tv.textSize = 11f
+        tv.setTextIsSelectable(true)
+        tv.setPadding(4, 16, 4, 16)
+
+        val sv = ScrollView(this)
+        sv.addView(tv)
+
+        root.addView(head)
+        root.addView(bar)
         root.addView(
             sv,
             LinearLayout.LayoutParams(
